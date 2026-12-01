@@ -8,6 +8,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.9] - 2026-12-01
+
+### Added
+
+- `release.sh` auto-derives the git tag prefix from the package's relative path
+  under the repository root (e.g. `python/vX.Y.Z` in `apcore`/`apdev`,
+  `mcp/python/vX.Y.Z` in `apcore-surfaces`), falling back to `python` at the
+  repository root (compatible with `apflow`, `django-apcore`, etc.).
+- Override tag prefix via `TAG_PREFIX` env var (including `TAG_PREFIX=""` for
+  bare `vX.Y.Z` tags) or `[tool.apdev] tag_prefix` in `pyproject.toml`.
+- Override GitHub release title via `RELEASE_TITLE` env var.
+- Tests in `tests/test_release_scripts.py` covering tag prefix and release title
+  resolution across Python, TypeScript, and Rust release scripts.
+
+### Changed
+
+- Default GitHub release title and annotated git tag message changed from
+  `Release <version>` to `<project> (Python) v<version>` for clear
+  identification in multi-package and multi-language monorepos.
+- `release.sh` header banner now prints the resolved `Tag` and `Release` title.
+
+### Fixed
+
+- `create_github_release_api` now builds JSON with `jq -n --arg ... --rawfile`
+  so special characters in `RELEASE_TITLE` or `TAG` cannot break the payload.
+
 ## [0.2.8] - 2026-11-23
 
 ### Added

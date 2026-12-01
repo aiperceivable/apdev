@@ -8,7 +8,9 @@
 # Auto-detects project name from pyproject.toml and GitHub repo from git remote.
 # Override with environment variables: PROJECT_NAME, PACKAGE_NAME, GITHUB_REPO,
 # PYPI_REPOSITORY (named .pypirc section, default "pypi"), GITHUB_ACCOUNT
-# (gh login to publish the GitHub release as; default: gh's active account).
+# (gh login to publish the GitHub release as; default: gh's active account),
+# TAG_PREFIX (default: git subdirectory prefix or "python"), RELEASE_TITLE
+# (default: "${PROJECT_NAME} (Python) v${VERSION}").
 
 # Note: set -e is disabled to allow step-by-step execution
 # Individual steps will handle their own error handling
@@ -162,13 +164,45 @@ else
     VERSION="$1"
 fi
 
-TAG="python/v${VERSION}"
+# Tag prefix: TAG_PREFIX env (even if empty, for bare "vX.Y.Z" tags), then
+# [tool.apdev] tag_prefix, then the package's relative path from the git root
+# (e.g. "python" in apcore/apdev, "mcp/python" in apcore-surfaces), falling
+# back to "python" at the repo root (e.g. apflow).
+if [ -z "${TAG_PREFIX+x}" ]; then
+    if [ -f pyproject.toml ]; then
+        TAG_PREFIX=$(awk '
+            /^[[:space:]]*\[/ {
+                in_apdev = ($0 ~ /^[[:space:]]*\[tool\.apdev\][[:space:]]*$/)
+                next
+            }
+            in_apdev && /^[[:space:]]*tag_prefix[[:space:]]*=/ {
+                print
+                exit
+            }
+        ' pyproject.toml | sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:]]+$//; s/^"//; s/"$//; s/^\x27//; s/\x27$//')
+    fi
+    if [ -z "${TAG_PREFIX:-}" ]; then
+        GIT_REL_PREFIX=$(git rev-parse --show-prefix 2>/dev/null | sed 's|/$||')
+        TAG_PREFIX="${GIT_REL_PREFIX:-python}"
+    fi
+fi
+TAG_PREFIX="${TAG_PREFIX#/}"
+TAG_PREFIX="${TAG_PREFIX%/}"
+
+if [ -n "$TAG_PREFIX" ]; then
+    TAG="${TAG_PREFIX}/v${VERSION}"
+else
+    TAG="v${VERSION}"
+fi
 TAG_URL_ENCODED="${TAG//\//%2F}"
+RELEASE_TITLE="${RELEASE_TITLE:-${PROJECT_NAME} (Python) v${VERSION}}"
 
 echo -e "${CYAN}╔══════════════════════════════════════════════════════════╗${NC}"
 echo -e "${CYAN}║  ${PROJECT_NAME} Release Script v${VERSION}${NC}"
 echo -e "${CYAN}╚══════════════════════════════════════════════════════════╝${NC}"
 echo -e "  Project:     ${CYAN}${PROJECT_NAME}${NC}"
+echo -e "  Tag:         ${CYAN}${TAG}${NC}"
+echo -e "  Release:     ${CYAN}${RELEASE_TITLE}${NC}"
 [ -n "$GITHUB_REPO" ] && echo -e "  GitHub:      ${CYAN}${GITHUB_REPO}${NC}"
 echo -e "  PyPI:        ${CYAN}${PYPI_REPOSITORY}${NC}"
 [ -n "$GITHUB_ACCOUNT" ] && echo -e "  GitHub user: ${CYAN}${GITHUB_ACCOUNT}${NC}"
@@ -522,7 +556,7 @@ step6_git_tag() {
                 fi
             fi
             
-            git tag -a "${TAG}" -m "Release version ${VERSION}"
+            git tag -a "${TAG}" -m "${RELEASE_TITLE}"
             echo -e "${GREEN}✅ Tag created${NC}"
             
             if ask_yn "Push tag to remote?" "y"; then
@@ -584,16 +618,11 @@ create_github_release_api() {
     
     # Create JSON payload
     local json_payload
-    json_payload=$(cat <<EOF
-{
-  "tag_name": "${tag}",
-  "name": "${title}",
-  "body": $(jq -Rs . < "$notes_file"),
-  "draft": false,
-  "prerelease": false
-}
-EOF
-)
+    json_payload=$(jq -n \
+        --arg tag "$tag" \
+        --arg title "$title" \
+        --rawfile body "$notes_file" \
+        '{tag_name: $tag, name: $title, body: $body, draft: false, prerelease: false}')
     
     # Create release using curl
     local response
@@ -762,7 +791,7 @@ step6_5_create_github_release() {
                 
                 if [ -z "$RELEASE_NOTES" ]; then
                     echo -e "${YELLOW}⚠️  Could not find version ${VERSION} in CHANGELOG.md${NC}"
-                    RELEASE_NOTES="Release version ${VERSION}
+                    RELEASE_NOTES="${RELEASE_TITLE}
 
 See [CHANGELOG.md](CHANGELOG.md) for details."
                 else
@@ -770,7 +799,7 @@ See [CHANGELOG.md](CHANGELOG.md) for details."
                 fi
             else
                 echo -e "${YELLOW}⚠️  CHANGELOG.md not found${NC}"
-                RELEASE_NOTES="Release version ${VERSION}"
+                RELEASE_NOTES="${RELEASE_TITLE}"
             fi
             
             # Create temporary file for release notes
@@ -785,7 +814,7 @@ See [CHANGELOG.md](CHANGELOG.md) for details."
             # Method 1: Try GitHub API with token
             if [ "$USE_API" = true ] && [ -n "$GITHUB_TOKEN" ]; then
                 if command -v jq &> /dev/null; then
-                    if create_github_release_api "${TAG}" "Release ${VERSION}" "$NOTES_FILE" "$GITHUB_TOKEN" "${GITHUB_REPO}"; then
+                    if create_github_release_api "${TAG}" "${RELEASE_TITLE}" "$NOTES_FILE" "$GITHUB_TOKEN" "${GITHUB_REPO}"; then
                         echo -e "${GREEN}✅ GitHub Release created successfully (via API)${NC}"
                         echo -e "${CYAN}   https://github.com/${GITHUB_REPO}/releases/tag/${TAG}${NC}"
                         SUCCESS=true
@@ -800,7 +829,7 @@ See [CHANGELOG.md](CHANGELOG.md) for details."
             # Method 2: Fallback to GitHub CLI
             if [ "$SUCCESS" = false ] && [ "$USE_GH_CLI" = true ]; then
                 if gh release create "${TAG}" \
-                    --title "Release ${VERSION}" \
+                    --title "${RELEASE_TITLE}" \
                     --notes-file "$NOTES_FILE" \
                     --repo "${GITHUB_REPO}"; then
                     echo -e "${GREEN}✅ GitHub Release created successfully (via GitHub CLI)${NC}"

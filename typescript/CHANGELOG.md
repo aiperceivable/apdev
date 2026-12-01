@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-01
+
 ### Added
 
 - `release.sh --account NAME` / `GITHUB_ACCOUNT` / `"apdev".github_account`
@@ -9,6 +11,20 @@
   for that run only and the header prints `GitHub user: NAME`.
 - An account that is not logged in aborts before any step, instead of skipping
   the release silently.
+- `release.sh` auto-derives the git tag prefix from the package's relative path
+  under the repository root (e.g. `typescript/vX.Y.Z` in `apcore`/`apdev`,
+  `cli/typescript/vX.Y.Z` in `apcore-surfaces`), falling back to `typescript` at
+  the repository root.
+- Override tag prefix via `TAG_PREFIX` env var (including `TAG_PREFIX=""` for
+  bare `vX.Y.Z` tags) or `"apdev".tag_prefix` in `package.json`; override
+  GitHub release title via `RELEASE_TITLE`.
+
+### Changed
+
+- Default GitHub release title and annotated git tag message changed from
+  `Release <version>` to `<project> (TypeScript) v<version>` for clear
+  identification in multi-package and multi-language monorepos.
+- `release.sh` header banner now prints the resolved `Tag` and `Release` title.
 
 ### Fixed
 

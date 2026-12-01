@@ -7,7 +7,9 @@
 #
 # Auto-detects project name from Cargo.toml and GitHub repo from git remote.
 # Override with environment variables: PROJECT_NAME, GITHUB_REPO,
-# GITHUB_ACCOUNT (gh login that publishes the GitHub release).
+# GITHUB_ACCOUNT (gh login that publishes the GitHub release),
+# TAG_PREFIX (default: git subdirectory prefix or "rust"), RELEASE_TITLE
+# (default: "${PROJECT_NAME} (Rust) v${VERSION}").
 
 SILENT=false
 GITHUB_ACCOUNT="${GITHUB_ACCOUNT:-}"
@@ -113,12 +115,44 @@ else
     VERSION="$1"
 fi
 
-TAG="rust/v${VERSION}"
+# Tag prefix: TAG_PREFIX env (even if empty, for bare "vX.Y.Z" tags), then
+# Cargo.toml [package.metadata.apdev] tag_prefix, then the crate's relative
+# path from the git root (e.g. "rust" in apcore/apdev, "mcp/rust" in
+# apcore-surfaces), falling back to "rust" at the repo root (e.g. apexe).
+if [ -z "${TAG_PREFIX+x}" ]; then
+    if [ -f Cargo.toml ]; then
+        TAG_PREFIX=$(awk '
+            /^[[:space:]]*\[/ {
+                in_meta = ($0 ~ /^[[:space:]]*\[package\.metadata\.apdev\][[:space:]]*$/)
+                next
+            }
+            in_meta && /^[[:space:]]*tag_prefix[[:space:]]*=/ {
+                print
+                exit
+            }
+        ' Cargo.toml | sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:]]+$//; s/^"//; s/"$//; s/^\x27//; s/\x27$//')
+    fi
+    if [ -z "${TAG_PREFIX:-}" ]; then
+        GIT_REL_PREFIX=$(git rev-parse --show-prefix 2>/dev/null | sed 's|/$||')
+        TAG_PREFIX="${GIT_REL_PREFIX:-rust}"
+    fi
+fi
+TAG_PREFIX="${TAG_PREFIX#/}"
+TAG_PREFIX="${TAG_PREFIX%/}"
+
+if [ -n "$TAG_PREFIX" ]; then
+    TAG="${TAG_PREFIX}/v${VERSION}"
+else
+    TAG="v${VERSION}"
+fi
+RELEASE_TITLE="${RELEASE_TITLE:-${PROJECT_NAME} (Rust) v${VERSION}}"
 
 echo -e "${CYAN}╔══════════════════════════════════════════════════════════╗${NC}"
 echo -e "${CYAN}║  ${PROJECT_NAME} Release Script v${VERSION} (Rust)${NC}"
 echo -e "${CYAN}╚══════════════════════════════════════════════════════════╝${NC}"
 echo -e "  Project:     ${CYAN}${PROJECT_NAME}${NC}"
+echo -e "  Tag:         ${CYAN}${TAG}${NC}"
+echo -e "  Release:     ${CYAN}${RELEASE_TITLE}${NC}"
 [ -n "$GITHUB_REPO" ] && echo -e "  GitHub:      ${CYAN}${GITHUB_REPO}${NC}"
 [ -n "$GITHUB_ACCOUNT" ] && echo -e "  GitHub user: ${CYAN}${GITHUB_ACCOUNT}${NC}"
 echo ""
@@ -294,7 +328,7 @@ step5_git_tag() {
                 return 1
             fi
         fi
-        git tag -a "${TAG}" -m "Release version ${VERSION}"
+        git tag -a "${TAG}" -m "${RELEASE_TITLE}"
         echo -e "${GREEN}✅ Tag created${NC}"
 
         if ask_yn "Push tag to remote?" "y"; then
@@ -330,7 +364,7 @@ step6_github_release() {
     fi
 
     if ask_yn "Create GitHub Release ${TAG}?" "y"; then
-        RELEASE_NOTES="Release version ${VERSION}"
+        RELEASE_NOTES="${RELEASE_TITLE}"
         if [ -f "CHANGELOG.md" ]; then
             NOTES=$(awk "/^## \[${VERSION}\]/ {found=1; next} found && /^## \[/ {exit} found {print}" CHANGELOG.md)
             [ -n "$NOTES" ] && RELEASE_NOTES="$NOTES"
@@ -340,7 +374,7 @@ step6_github_release() {
         echo "$RELEASE_NOTES" > "$NOTES_FILE"
 
         if gh release create "${TAG}" \
-            --title "Release ${VERSION}" \
+            --title "${RELEASE_TITLE}" \
             --notes-file "$NOTES_FILE" \
             --repo "${GITHUB_REPO}"; then
             echo -e "${GREEN}✅ GitHub Release created${NC}"

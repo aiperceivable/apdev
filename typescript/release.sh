@@ -7,7 +7,9 @@
 #
 # Auto-detects project name from package.json and GitHub repo from git remote.
 # Override with environment variables: PROJECT_NAME, GITHUB_REPO,
-# GITHUB_ACCOUNT (gh login that publishes the GitHub release).
+# GITHUB_ACCOUNT (gh login that publishes the GitHub release),
+# TAG_PREFIX (default: git subdirectory prefix or "typescript"), RELEASE_TITLE
+# (default: "${PROJECT_NAME} (TypeScript) v${VERSION}").
 
 # Note: set -e is disabled to allow step-by-step execution
 # Individual steps will handle their own error handling
@@ -110,12 +112,33 @@ else
     VERSION="$1"
 fi
 
-TAG="typescript/v${VERSION}"
+# Tag prefix: TAG_PREFIX env (even if empty, for bare "vX.Y.Z" tags), then
+# package.json "apdev": {"tag_prefix": ...}, then the package's relative path
+# from the git root (e.g. "typescript" in apcore/apdev, "mcp/typescript" in
+# apcore-surfaces), falling back to "typescript" at the repo root.
+if [ -z "${TAG_PREFIX+x}" ]; then
+    TAG_PREFIX=$(node -e "const c=require('./package.json').apdev; process.stdout.write(c&&c.tag_prefix?String(c.tag_prefix):'')" 2>/dev/null)
+    if [ -z "${TAG_PREFIX:-}" ]; then
+        GIT_REL_PREFIX=$(git rev-parse --show-prefix 2>/dev/null | sed 's|/$||')
+        TAG_PREFIX="${GIT_REL_PREFIX:-typescript}"
+    fi
+fi
+TAG_PREFIX="${TAG_PREFIX#/}"
+TAG_PREFIX="${TAG_PREFIX%/}"
+
+if [ -n "$TAG_PREFIX" ]; then
+    TAG="${TAG_PREFIX}/v${VERSION}"
+else
+    TAG="v${VERSION}"
+fi
+RELEASE_TITLE="${RELEASE_TITLE:-${PROJECT_NAME} (TypeScript) v${VERSION}}"
 
 echo -e "${CYAN}╔══════════════════════════════════════════════════════════╗${NC}"
 echo -e "${CYAN}║  ${PROJECT_NAME} Release Script v${VERSION}${NC}"
 echo -e "${CYAN}╚══════════════════════════════════════════════════════════╝${NC}"
 echo -e "  Project:     ${CYAN}${PROJECT_NAME}${NC}"
+echo -e "  Tag:         ${CYAN}${TAG}${NC}"
+echo -e "  Release:     ${CYAN}${RELEASE_TITLE}${NC}"
 [ -n "$GITHUB_REPO" ] && echo -e "  GitHub:      ${CYAN}${GITHUB_REPO}${NC}"
 [ -n "$GITHUB_ACCOUNT" ] && echo -e "  GitHub user: ${CYAN}${GITHUB_ACCOUNT}${NC}"
 echo ""
@@ -373,7 +396,7 @@ step6_git_tag() {
                 fi
             fi
 
-            git tag -a "${TAG}" -m "Release version ${VERSION}"
+            git tag -a "${TAG}" -m "${RELEASE_TITLE}"
             echo -e "${GREEN}Tag created${NC}"
 
             if ask_yn "Push tag to remote?" "y"; then
@@ -436,14 +459,14 @@ step6_5_create_github_release() {
             fi
 
             if [ -z "$RELEASE_NOTES" ]; then
-                RELEASE_NOTES="Release version ${VERSION}"
+                RELEASE_NOTES="${RELEASE_TITLE}"
             fi
 
             NOTES_FILE=$(mktemp)
             echo "$RELEASE_NOTES" > "$NOTES_FILE"
 
             if gh release create "${TAG}" \
-                --title "Release ${VERSION}" \
+                --title "${RELEASE_TITLE}" \
                 --notes-file "$NOTES_FILE" \
                 --repo "${GITHUB_REPO}"; then
                 echo -e "${GREEN}GitHub Release created successfully${NC}"
