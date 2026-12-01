@@ -4,6 +4,15 @@ All notable changes to apdev-rs will be documented in this file.
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-01
+
+### Added
+
+- `release.sh` Step 7 now detects Cargo workspaces (`[workspace]` in
+  `Cargo.toml`) and publishes all workspace crates in dependency order via
+  `cargo publish --workspace` (Cargo 1.90+), with a fallback for older Cargo
+  versions that publishes workspace members before the root crate.
+
 ## [0.2.2] - 2026-12-01
 
 ### Added

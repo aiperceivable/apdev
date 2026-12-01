@@ -167,8 +167,79 @@ check_tag_exists() {
 }
 
 check_crates_uploaded() {
-    curl -s "https://crates.io/api/v1/crates/${PROJECT_NAME}/${VERSION}" \
+    local crate_name="${1:-$PROJECT_NAME}"
+    local crate_version="${2:-$VERSION}"
+    curl -s "https://crates.io/api/v1/crates/${crate_name}/${crate_version}" \
         | grep -q '"num"' && return 0 || return 1
+}
+
+is_workspace() {
+    grep -Eq '^[[:space:]]*\[workspace\][[:space:]]*$' Cargo.toml
+}
+
+# Publish all workspace members in dependency order.
+# Uses `cargo publish --workspace` on Cargo 1.90+, falling back to publishing
+# listed workspace members before the root package on older Cargo versions.
+publish_workspace() {
+    if cargo publish --help 2>&1 | grep -q -- '--workspace'; then
+        echo -e "${CYAN}Detected Cargo workspace — running cargo publish --workspace${NC}"
+        cargo publish --workspace
+        return $?
+    fi
+
+    echo -e "${CYAN}Detected Cargo workspace — publishing workspace members before root crate${NC}"
+    local members
+    members=$(awk '
+        /^[[:space:]]*\[/ {
+            in_ws = ($0 ~ /^[[:space:]]*\[workspace\][[:space:]]*$/)
+            in_members = 0
+            next
+        }
+        in_ws && /^[[:space:]]*members[[:space:]]*=/ {
+            in_members = 1
+        }
+        in_members {
+            line = $0
+            while (match(line, /"[^"]+"/)) {
+                print substr(line, RSTART + 1, RLENGTH - 2)
+                line = substr(line, RSTART + RLENGTH)
+            }
+            if ($0 ~ /\]/) {
+                in_members = 0
+            }
+        }
+    ' Cargo.toml)
+
+    local published_any_member=false
+    local member_dir member_toml member_name member_version
+    for member_dir in $members; do
+        member_toml="${member_dir}/Cargo.toml"
+        [ -f "$member_toml" ] || continue
+        if grep -Eq '^[[:space:]]*publish[[:space:]]*=[[:space:]]*false' "$member_toml"; then
+            continue
+        fi
+        member_name=$(grep -E '^[[:space:]]*name[[:space:]]*=' "$member_toml" | head -1 | sed -E 's/^[^=]*=[[:space:]]*"([^"]+)".*/\1/')
+        member_version=$(grep -E '^[[:space:]]*version[[:space:]]*=' "$member_toml" | head -1 | sed -E 's/^[^=]*=[[:space:]]*"([^"]+)".*/\1/')
+        [ -n "$member_name" ] || continue
+        [ "$member_name" = "$PROJECT_NAME" ] && continue
+
+        if [ -n "$member_version" ] && check_crates_uploaded "$member_name" "$member_version"; then
+            echo -e "${GREEN}✅ Workspace member ${member_name} v${member_version} already on crates.io — skipping${NC}"
+            continue
+        fi
+
+        echo -e "${CYAN}Publishing workspace member ${member_name}...${NC}"
+        cargo publish -p "$member_name" || return 1
+        published_any_member=true
+    done
+
+    if [ "$published_any_member" = true ]; then
+        echo -e "${CYAN}Waiting 15s for crates.io index to update...${NC}"
+        sleep 15
+    fi
+
+    echo -e "${CYAN}Publishing root crate ${PROJECT_NAME}...${NC}"
+    cargo publish -p "$PROJECT_NAME"
 }
 
 check_release_exists() {
@@ -401,9 +472,16 @@ step7_publish_crates() {
     fi
 
     if ask_yn "Publish to crates.io?" "y"; then
-        if ! cargo publish; then
-            echo -e "${RED}❌ Publish failed${NC}"
-            return 1
+        if is_workspace; then
+            if ! publish_workspace; then
+                echo -e "${RED}❌ Publish failed${NC}"
+                return 1
+            fi
+        else
+            if ! cargo publish; then
+                echo -e "${RED}❌ Publish failed${NC}"
+                return 1
+            fi
         fi
         echo -e "${GREEN}✅ Published to crates.io!${NC}"
     else
