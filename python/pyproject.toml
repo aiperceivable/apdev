@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "apdev"
-version = "0.2.9"
+version = "0.2.10"
 description = "Shared development tools for Python projects - character validation, circular import detection, and more"
 readme = "README.md"
 license = "Apache-2.0"
@@ -50,11 +50,13 @@ dev = [
     "pytest>=7.0",
     "pytest-cov>=4.0",
     "ruff>=0.1.0",
+    "twine>=6.1.0",
 ]
 
-# Only `apdev release` needs a build frontend; keep it out of the default install.
+# Only `apdev release` needs the build and upload tools; keep them out of the default install.
 release = [
     "build>=1.0",
+    "twine>=6.1.0",
 ]
 
 [tool.apdev]

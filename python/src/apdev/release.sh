@@ -219,12 +219,114 @@ check_tag_exists() {
 }
 
 check_pypi_uploaded() {
-    # Check if version exists on PyPI
-    # Extract "Available versions:" line, split by comma, exact match
-    pip index versions "${PROJECT_NAME}" 2>/dev/null \
-        | grep "Available versions:" | sed 's/Available versions: //' \
-        | tr ',' '\n' | sed 's/[[:space:]]//g' \
-        | grep -xF "${VERSION}" > /dev/null 2>&1 && return 0 || return 1
+    # Check if version exists on PyPI without requiring pip (e.g. in uv venvs).
+    # Returns: 0 = exists, 1 = not found, 2 = unable to verify.
+    local py_cmd=""
+    if command -v python3 &> /dev/null; then
+        py_cmd="python3"
+    elif command -v python &> /dev/null; then
+        py_cmd="python"
+    fi
+
+    if [ -n "$py_cmd" ]; then
+        local rc=0
+        "$py_cmd" - "${PROJECT_NAME}" "${VERSION}" "${PYPI_REPOSITORY}" <<'PY' || rc=$?
+import configparser
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+project, version, repo = sys.argv[1:4]
+api_base = os.environ.get("PYPI_API_BASE", "").rstrip("/")
+if not api_base:
+    if repo == "testpypi":
+        api_base = "https://test.pypi.org"
+    elif repo == "pypi":
+        api_base = "https://pypi.org"
+    else:
+        repo_url = ""
+        pypirc = os.path.expanduser("~/.pypirc")
+        if os.path.isfile(pypirc):
+            cfg = configparser.ConfigParser()
+            try:
+                cfg.read(pypirc)
+                if cfg.has_option(repo, "repository"):
+                    repo_url = cfg.get(repo, "repository").strip().lower()
+            except Exception:
+                repo_url = ""
+        if not repo_url or "upload.pypi.org" in repo_url or "://pypi.org" in repo_url:
+            api_base = "https://pypi.org"
+        elif "test.pypi.org" in repo_url:
+            api_base = "https://test.pypi.org"
+        else:
+            sys.exit(2)
+
+url = (
+    f"{api_base}/pypi/"
+    f"{urllib.parse.quote(project, safe='')}/"
+    f"{urllib.parse.quote(version, safe='')}/json"
+)
+req = urllib.request.Request(url, headers={"User-Agent": "apdev-release"})
+try:
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        sys.exit(0 if resp.status == 200 else 2)
+except urllib.error.HTTPError as exc:
+    sys.exit(1 if exc.code == 404 else 2)
+except Exception:
+    sys.exit(2)
+PY
+        if [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ]; then
+            return "$rc"
+        fi
+        return 2
+    fi
+
+    # Fallback when no python binary is available on PATH (public PyPI only)
+    if [ "$PYPI_REPOSITORY" = "pypi" ] && command -v pip &> /dev/null; then
+        local versions_line
+        versions_line=$(pip index versions "${PROJECT_NAME}" 2>/dev/null | grep "Available versions:" || true)
+        if [ -n "$versions_line" ]; then
+            if echo "$versions_line" | sed 's/Available versions: //' \
+                | tr ',' '\n' | sed 's/[[:space:]]//g' \
+                | grep -xF "${VERSION}" > /dev/null 2>&1; then
+                return 0
+            fi
+            return 1
+        fi
+    fi
+
+    return 2
+}
+
+TWINE_CMD=()
+TWINE_DISPLAY=""
+
+resolve_twine() {
+    if command -v twine &> /dev/null; then
+        TWINE_CMD=(twine)
+        TWINE_DISPLAY="twine"
+        return 0
+    fi
+    if command -v python &> /dev/null && python -c "import twine" &> /dev/null; then
+        TWINE_CMD=(python -m twine)
+        TWINE_DISPLAY="python -m twine"
+        return 0
+    fi
+    if command -v python3 &> /dev/null && python3 -c "import twine" &> /dev/null; then
+        TWINE_CMD=(python3 -m twine)
+        TWINE_DISPLAY="python3 -m twine"
+        return 0
+    fi
+    if command -v uvx &> /dev/null; then
+        TWINE_CMD=(uvx --from "twine>=6.1.0" twine)
+        TWINE_DISPLAY="uvx --from 'twine>=6.1.0' twine"
+        return 0
+    fi
+    TWINE_CMD=()
+    TWINE_DISPLAY=""
+    return 1
 }
 
 check_release_exists() {
@@ -415,16 +517,16 @@ step2_check_status() {
         echo -e "  Build Files:      ${STATUS_BUILD} Not found"
     fi
     
-    # Check PyPI (optional, may fail if not installed)
-    if command -v pip &> /dev/null; then
-        if pip index versions "${PROJECT_NAME}" 2>/dev/null | grep "Available versions:" | sed 's/Available versions: //' | tr ',' '\n' | sed 's/[[:space:]]//g' | grep -xF "${VERSION}" > /dev/null 2>&1; then
-            STATUS_PYPI="${GREEN}✅${NC}"
-            echo -e "  PyPI Upload:      ${STATUS_PYPI} Version ${VERSION} found on PyPI"
-        else
-            echo -e "  PyPI Upload:      ${STATUS_PYPI} Version ${VERSION} not found on PyPI"
-        fi
+    # Check PyPI
+    PYPI_CHECK_RC=0
+    check_pypi_uploaded || PYPI_CHECK_RC=$?
+    if [ "$PYPI_CHECK_RC" -eq 0 ]; then
+        STATUS_PYPI="${GREEN}✅${NC}"
+        echo -e "  PyPI Upload:      ${STATUS_PYPI} Version ${VERSION} found on PyPI"
+    elif [ "$PYPI_CHECK_RC" -eq 1 ]; then
+        echo -e "  PyPI Upload:      ${STATUS_PYPI} Version ${VERSION} not found on PyPI"
     else
-        echo -e "  PyPI Upload:      ${STATUS_PYPI} (cannot check - pip not available)"
+        echo -e "  PyPI Upload:      ${STATUS_PYPI} (unable to verify PyPI status)"
     fi
     
     echo ""
@@ -502,12 +604,13 @@ step5_check_package() {
     echo -e "${BLUE}Step 5: Check Package${NC}"
     echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     
-    if ! command -v twine &> /dev/null; then
+    if ! resolve_twine; then
         echo -e "${YELLOW}⚠️  twine not found, skipping check${NC}"
-        echo -e "${YELLOW}   Install with: pip install twine${NC}"
+        echo -e "${YELLOW}   It ships with apdev[release]: pip install 'apdev[release]'${NC}"
+        echo -e "${YELLOW}   or install it directly: pip install twine (or uv tool install twine)${NC}"
     else
         if ask_yn "Check package with twine?" "y"; then
-            if ! twine check dist/*; then
+            if ! "${TWINE_CMD[@]}" check dist/*; then
                 echo -e "${RED}❌ Package check failed${NC}"
                 return 1
             fi
@@ -870,40 +973,41 @@ step7_upload_pypi() {
     echo -e "${BLUE}Step 7: Upload to PyPI${NC}"
     echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     
-    if command -v pip &> /dev/null; then
-        if pip index versions "${PROJECT_NAME}" 2>/dev/null | grep "Available versions:" | sed 's/Available versions: //' | tr ',' '\n' | sed 's/[[:space:]]//g' | grep -xF "${VERSION}" > /dev/null 2>&1; then
-            echo -e "${GREEN}✅ Version ${VERSION} already exists on PyPI${NC}"
-            if ! ask_yn "Upload anyway? (will fail if version exists)" "n"; then
-                SKIP_PYPI=true
-            else
-                SKIP_PYPI=false
-            fi
+    PYPI_CHECK_RC=0
+    check_pypi_uploaded || PYPI_CHECK_RC=$?
+    if [ "$PYPI_CHECK_RC" -eq 0 ]; then
+        echo -e "${GREEN}✅ Version ${VERSION} already exists on PyPI${NC}"
+        if ! ask_yn "Upload anyway? (will fail if version exists)" "n"; then
+            SKIP_PYPI=true
         else
-            echo -e "${YELLOW}Version ${VERSION} not found on PyPI (or unable to verify)${NC}"
             SKIP_PYPI=false
         fi
+    elif [ "$PYPI_CHECK_RC" -eq 1 ]; then
+        echo -e "${YELLOW}Version ${VERSION} not found on PyPI${NC}"
+        SKIP_PYPI=false
     else
-        echo -e "${YELLOW}pip not available, cannot verify PyPI status${NC}"
+        echo -e "${YELLOW}Unable to verify PyPI status, continuing...${NC}"
         SKIP_PYPI=false
     fi
     
     if [ "$SKIP_PYPI" = false ]; then
-        if ! command -v twine &> /dev/null; then
+        if ! resolve_twine; then
             echo -e "${RED}❌ Error: twine not found${NC}"
-            echo -e "${YELLOW}   Install with: pip install twine${NC}"
+            echo -e "${YELLOW}   It ships with apdev[release]: pip install 'apdev[release]'${NC}"
+            echo -e "${YELLOW}   or install it directly: pip install twine (or uv tool install twine)${NC}"
             return 1
         fi
         
         if ask_yn "Upload to PyPI?" "y"; then
             echo -e "${YELLOW}Uploading to PyPI (${PYPI_REPOSITORY})...${NC}"
-            if ! twine upload -r "$PYPI_REPOSITORY" dist/*; then
+            if ! "${TWINE_CMD[@]}" upload -r "$PYPI_REPOSITORY" dist/*; then
                 echo -e "${RED}❌ Upload to PyPI failed${NC}"
                 return 1
             fi
             echo -e "${GREEN}✅ Successfully uploaded to PyPI!${NC}"
         else
             echo -e "${YELLOW}⚠️  Skipped PyPI upload${NC}"
-            echo -e "${CYAN}   Upload manually with: twine upload -r ${PYPI_REPOSITORY} dist/*${NC}"
+            echo -e "${CYAN}   Upload manually with: ${TWINE_DISPLAY} upload -r ${PYPI_REPOSITORY} dist/*${NC}"
         fi
     else
         echo -e "${YELLOW}⚠️  Skipped PyPI upload (version already exists)${NC}"
@@ -940,10 +1044,18 @@ step_summary() {
         echo -e "  ${YELLOW}⚠️${NC}  Package: Not built"
     fi
     
-    if command -v pip &> /dev/null && pip index versions "${PROJECT_NAME}" 2>/dev/null | grep "Available versions:" | sed 's/Available versions: //' | tr ',' '\n' | sed 's/[[:space:]]//g' | grep -xF "${VERSION}" > /dev/null 2>&1; then
-        echo -e "  ${GREEN}✅${NC} PyPI: https://pypi.org/project/${PROJECT_NAME}/${VERSION}/"
-    else
+    PYPI_CHECK_RC=0
+    check_pypi_uploaded || PYPI_CHECK_RC=$?
+    if [ "$PYPI_CHECK_RC" -eq 0 ]; then
+        if [ "$PYPI_REPOSITORY" = "testpypi" ]; then
+            echo -e "  ${GREEN}✅${NC} PyPI: https://test.pypi.org/project/${PROJECT_NAME}/${VERSION}/"
+        else
+            echo -e "  ${GREEN}✅${NC} PyPI: https://pypi.org/project/${PROJECT_NAME}/${VERSION}/"
+        fi
+    elif [ "$PYPI_CHECK_RC" -eq 1 ]; then
         echo -e "  ${YELLOW}⚠️${NC}  PyPI: Not uploaded yet"
+    else
+        echo -e "  ${YELLOW}⚠️${NC}  PyPI: Unable to verify"
     fi
     
     echo ""

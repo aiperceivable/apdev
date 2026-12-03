@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import http.server
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import textwrap
+import threading
 from pathlib import Path
 
 import pytest
@@ -323,3 +326,282 @@ def test_release_scripts_pass_title_to_gh_release_create(
     assert args[:3] == ["release", "create", expected_tag]
     title_idx = args.index("--title")
     assert args[title_idx + 1] == expected_title
+
+
+def _start_pypi_stub(
+    available_paths: set[str],
+    *,
+    error_status: int = 404,
+) -> tuple[http.server.HTTPServer, str]:
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path in available_paths:
+                body = b'{"info": {"version": "0.5.0"}}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                self.send_response(error_status)
+                self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f"http://127.0.0.1:{port}"
+
+
+def _make_isolated_bin(tmp_path: Path, *, include_uvx: bool = False) -> tuple[Path, Path]:
+    """Create a minimal PATH directory without pip or twine."""
+    fake_bin = tmp_path / "isolated_bin"
+    fake_bin.mkdir()
+    for tool in (
+        "awk",
+        "basename",
+        "bash",
+        "cat",
+        "cut",
+        "dirname",
+        "git",
+        "grep",
+        "head",
+        "ls",
+        "mkdir",
+        "rm",
+        "sed",
+        "tail",
+        "tr",
+        "wc",
+    ):
+        found = shutil.which(tool)
+        if found:
+            (fake_bin / tool).symlink_to(found)
+
+    # Provide python/python3 shims that work normally (including urllib)
+    # while simulating an environment where twine is not installed.
+    py_shim = textwrap.dedent(
+        f"""\
+        #!/bin/bash
+        if [ "$1" = "-c" ] && [ "$2" = "import twine" ]; then
+            exit 1
+        fi
+        exec "{sys.executable}" "$@"
+        """
+    )
+    for name in ("python", "python3"):
+        shim = fake_bin / name
+        shim.write_text(py_shim, encoding="utf-8")
+        shim.chmod(0o755)
+
+    uvx_log = tmp_path / "uvx.log"
+    if include_uvx:
+        fake_uvx = fake_bin / "uvx"
+        fake_uvx.write_text(
+            textwrap.dedent(
+                f"""\
+                #!/bin/bash
+                printf '%s\\n' "$@" > "{uvx_log}"
+                exit 0
+                """
+            ),
+            encoding="utf-8",
+        )
+        fake_uvx.chmod(0o755)
+
+    return fake_bin, uvx_log
+
+
+def test_python_release_checks_pypi_without_pip_and_uses_uvx_fallback(tmp_path: Path) -> None:
+    _init_git_repo(tmp_path)
+    pkg_dir = tmp_path / "python"
+    _write_manifest(pkg_dir, "python", "apcore", "0.5.0")
+    dist_dir = pkg_dir / "dist"
+    dist_dir.mkdir()
+    (dist_dir / "apcore-0.5.0-py3-none-any.whl").write_bytes(b"wheel")
+
+    fake_bin, uvx_log = _make_isolated_bin(tmp_path, include_uvx=True)
+    server, base_url = _start_pypi_stub(available_paths=set())
+    try:
+        env = {
+            **os.environ,
+            "PATH": str(fake_bin),
+            "PYPI_API_BASE": base_url,
+        }
+        env.pop("PYPI_REPOSITORY", None)
+
+        result = subprocess.run(
+            ["bash", str(PYTHON_SCRIPT)],
+            input="8\ny\n0\n",
+            capture_output=True,
+            text=True,
+            cwd=pkg_dir,
+            env=env,
+            check=False,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    out = _strip_ansi(result.stdout)
+    assert result.returncode == 0, result.stderr + out
+    assert "pip not available" not in out
+    assert "Version 0.5.0 not found on PyPI" in out
+    assert "Successfully uploaded to PyPI" in out
+    assert uvx_log.read_text(encoding="utf-8").splitlines() == [
+        "--from",
+        "twine>=6.1.0",
+        "twine",
+        "upload",
+        "-r",
+        "pypi",
+        "dist/apcore-0.5.0-py3-none-any.whl",
+    ]
+
+
+def test_python_release_skips_upload_when_version_exists_on_pypi_without_pip(
+    tmp_path: Path,
+) -> None:
+    _init_git_repo(tmp_path)
+    pkg_dir = tmp_path / "python"
+    _write_manifest(pkg_dir, "python", "apcore", "0.5.0")
+
+    fake_bin, _ = _make_isolated_bin(tmp_path, include_uvx=False)
+    server, base_url = _start_pypi_stub(available_paths={"/pypi/apcore/0.5.0/json"})
+    try:
+        env = {
+            **os.environ,
+            "PATH": str(fake_bin),
+            "PYPI_API_BASE": base_url,
+        }
+        env.pop("PYPI_REPOSITORY", None)
+
+        result = subprocess.run(
+            ["bash", str(PYTHON_SCRIPT)],
+            input="8\nn\n0\n",
+            capture_output=True,
+            text=True,
+            cwd=pkg_dir,
+            env=env,
+            check=False,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    out = _strip_ansi(result.stdout)
+    assert result.returncode == 0, result.stderr + out
+    assert "Version 0.5.0 already exists on PyPI" in out
+    assert "Skipped PyPI upload (version already exists)" in out
+
+
+def test_python_release_reports_apdev_release_extra_when_twine_and_uvx_missing(
+    tmp_path: Path,
+) -> None:
+    _init_git_repo(tmp_path)
+    pkg_dir = tmp_path / "python"
+    _write_manifest(pkg_dir, "python", "apcore", "0.5.0")
+
+    fake_bin, _ = _make_isolated_bin(tmp_path, include_uvx=False)
+    server, base_url = _start_pypi_stub(available_paths=set())
+    try:
+        env = {
+            **os.environ,
+            "PATH": str(fake_bin),
+            "PYPI_API_BASE": base_url,
+        }
+        env.pop("PYPI_REPOSITORY", None)
+
+        result = subprocess.run(
+            ["bash", str(PYTHON_SCRIPT)],
+            input="8\n0\n",
+            capture_output=True,
+            text=True,
+            cwd=pkg_dir,
+            env=env,
+            check=False,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    out = _strip_ansi(result.stdout)
+    assert result.returncode == 0, result.stderr + out
+    assert "Error: twine not found" in out
+    assert "apdev[release]" in out
+
+
+def test_python_release_quotes_uvx_manual_upload_hint_when_skipped(tmp_path: Path) -> None:
+    _init_git_repo(tmp_path)
+    pkg_dir = tmp_path / "python"
+    _write_manifest(pkg_dir, "python", "apcore", "0.5.0")
+
+    fake_bin, _ = _make_isolated_bin(tmp_path, include_uvx=True)
+    server, base_url = _start_pypi_stub(available_paths=set())
+    try:
+        env = {
+            **os.environ,
+            "PATH": str(fake_bin),
+            "PYPI_API_BASE": base_url,
+        }
+        env.pop("PYPI_REPOSITORY", None)
+
+        result = subprocess.run(
+            ["bash", str(PYTHON_SCRIPT)],
+            input="8\nn\n0\n",
+            capture_output=True,
+            text=True,
+            cwd=pkg_dir,
+            env=env,
+            check=False,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    out = _strip_ansi(result.stdout)
+    assert result.returncode == 0, result.stderr + out
+    assert "Upload manually with: uvx --from 'twine>=6.1.0' twine upload -r pypi dist/*" in out
+
+
+def test_python_release_summary_reports_unable_to_verify_on_pypi_error(tmp_path: Path) -> None:
+    _init_git_repo(tmp_path)
+    pkg_dir = tmp_path / "python"
+    _write_manifest(pkg_dir, "python", "apcore", "0.5.0")
+
+    fake_bin, _ = _make_isolated_bin(tmp_path, include_uvx=False)
+    # A fake pip on PATH must NOT override an unverifiable JSON API response.
+    fake_pip = fake_bin / "pip"
+    fake_pip.write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
+    fake_pip.chmod(0o755)
+
+    server, base_url = _start_pypi_stub(available_paths=set(), error_status=503)
+    try:
+        env = {
+            **os.environ,
+            "PATH": str(fake_bin),
+            "PYPI_API_BASE": base_url,
+        }
+        env.pop("PYPI_REPOSITORY", None)
+
+        result = subprocess.run(
+            ["bash", str(PYTHON_SCRIPT)],
+            input="9\n0\n",
+            capture_output=True,
+            text=True,
+            cwd=pkg_dir,
+            env=env,
+            check=False,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    out = _strip_ansi(result.stdout)
+    assert result.returncode == 0, result.stderr + out
+    assert "PyPI: Unable to verify" in out
+    assert "PyPI: Not uploaded yet" not in out

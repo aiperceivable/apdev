@@ -8,6 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.10] - 2026-12-03
+
+### Changed
+
+- `apdev[release]` and `apdev[dev]` now include `twine>=6.1.0` (with PEP 639 /
+  Metadata 2.4 support) alongside `build>=1.0`.
+
+### Fixed
+
+- `release.sh` now checks PyPI release status via the PyPI JSON API instead of
+  requiring `pip`, so it works in `uv`-managed virtual environments without
+  `pip`.
+- `release.sh` now resolves `twine` via `twine`, `python -m twine`, or `uvx`
+  fallback, and points missing-tool errors to `apdev[release]`.
+
 ## [0.2.9] - 2026-12-01
 
 ### Added
