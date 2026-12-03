@@ -163,7 +163,7 @@ apdev release        # Reads pypi_repository, so the right PyPI account is used
 
 ```yaml
 repos:
-  - repo: https://github.com/aiperceivable/apdev
+  - repo: https://github.com/apstack/apdev
     rev: python/v0.1.0
     hooks:
       - id: check-chars

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-03
+
+### Changed
+
+- Rebrand: `aiperceivable` → `apstack` (updated package metadata and repository URLs).
+
 ## [0.2.6] - 2026-12-01
 
 ### Added

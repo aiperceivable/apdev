@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.11] - 2026-12-03
+
+### Changed
+
+- Rebrand: `aiperceivable` → `apstack` (updated package metadata, URLs, README, and `NOTICE`).
+
 ## [0.2.10] - 2026-12-03
 
 ### Changed

@@ -5,14 +5,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "apdev"
-version = "0.2.10"
+version = "0.2.11"
 description = "Shared development tools for Python projects - character validation, circular import detection, and more"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.10"
 authors = [
-    {name = "aiperceivable", email = "team@aiperceivable.com"}
+    {name = "apstack", email = "team@apstack.org"}
 ]
 keywords = [
     "development-tools",
@@ -92,7 +92,7 @@ line-length = 100
 select = ["E", "F", "I", "W", "B", "UP", "SIM", "RUF", "PTH"]
 
 [project.urls]
-Homepage = "https://aiperceivable.com"
-Documentation = "https://github.com/aiperceivable/apdev"
-Repository = "https://github.com/aiperceivable/apdev"
-Issues = "https://github.com/aiperceivable/apdev/issues"
+Homepage = "https://apstack.org"
+Documentation = "https://github.com/apstack/apdev"
+Repository = "https://github.com/apstack/apdev"
+Issues = "https://github.com/apstack/apdev/issues"

@@ -7,9 +7,9 @@ General-purpose development tools for quality assurance, character validation, a
 | Language | Package | Status |
 | -------- | ------- | ------ |
 | Python   | [`apdev`](python/) | Beta |
-| TypeScript | [`@aiperceivable/apdev`](typescript/) | Beta |
+| TypeScript | [`apdev-js`](typescript/) | Beta |
 | Rust     | [`apdev-rs`](rust/) | Beta |
-| Go       | `github.com/aiperceivable/apdev/go` | Planned |
+| Go       | `github.com/apstack/apdev/go` | Planned |
 
 ## Available Tools
 

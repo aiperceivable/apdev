@@ -4,6 +4,12 @@ All notable changes to apdev-rs will be documented in this file.
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-03
+
+### Changed
+
+- Rebrand: `aiperceivable` → `apstack` (updated package metadata and repository URL).
+
 ## [0.2.3] - 2026-12-01
 
 ### Added
