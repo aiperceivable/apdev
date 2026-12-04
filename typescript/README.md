@@ -108,7 +108,44 @@ pnpm lint                 # Lint
 pnpm format               # Format
 ```
 
-### Release
+### Publish apdev-js from GitHub Actions
+
+Update the version in `typescript/package.json` and add its changelog entry. Push the
+commit to `main`, then open **Actions → Publish apdev-js → Run workflow**. Select
+`main` and enter the stable version and full commit SHA. To publish on merge, open a
+PR from the same repository's `release/apdev-js` branch into `main` with the version
+change. Ordinary pushes to `main` run CI.
+
+The workflow tests and packs the selected commit, uploads the tested tarball to npm,
+and compares npm's integrity with the tarball digest. It installs the exact published
+version and checks the CLI before creating `typescript/vX.Y.Z` and a GitHub Release.
+Stable versions are published under npm `latest`.
+
+#### Set up npm Trusted Publishing once
+
+1. Put `.github/workflows/publish-apdev-js.yml` on `main`. In GitHub, open
+   **Settings → Environments** and create `npm`. Allow deployments from `main`
+   and leave required reviewers disabled for unattended publishing.
+2. In the npm settings for `apdev-js`, add a GitHub Actions Trusted Publisher.
+   Set the organization to `apstack`, repository to `apdev`, workflow filename to
+   `publish-apdev-js.yml`, and environment to `npm`. Enable **Allow npm publish**.
+3. Complete the first successful publish within two days of creating the binding.
+   Keep account 2FA enabled. The workflow uses OIDC, so each release runs without
+   an npm web approval or an `NPM_TOKEN` secret.
+
+See [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) for the
+binding requirements.
+
+#### Retry a release
+
+Use **Re-run failed jobs** on the original Actions run. If npm already has the version
+with matching integrity, the workflow skips the upload and continues. If you start a
+new run, enter the same version and original commit. When that commit differs from
+the run's event commit, the workflow omits npm's automatic provenance to avoid linking
+the tarball to the wrong source. A registry digest mismatch or a tag pointing to a
+different commit stops the release.
+
+### Release from a local checkout
 
 Requires npm authentication (`~/.npmrc`) and GitHub CLI (`gh`).
 
