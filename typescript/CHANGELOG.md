@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-04
+
+### Changed
+
+- Publish the TypeScript package through GitHub Actions using npm Trusted Publishing.
+- Document how to trigger, verify, and retry an automated release.
+
 ## [0.2.7] - 2026-12-03
 
 ### Changed
